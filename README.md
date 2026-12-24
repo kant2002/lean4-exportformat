@@ -23,6 +23,12 @@ dotnet fsi print-export.fsx examples\AndSwap.ndjson > examples\AndSwap.md
 
 [Human readable export output](examples/AndSwap.txt)
 
+Write the same text as a web page, where pointing at any part shows the JSON it comes from
+
+```
+dotnet fsi print-export.fsx examples\AndSwap.ndjson --html docs\index.html
+```
+
 ## License
 
 [MIT](LICENSE)

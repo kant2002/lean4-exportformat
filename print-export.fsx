@@ -1,6 +1,9 @@
 // Prints a human readable interpretation of each line of a Lean 4 NDJSON export.
 //
-// Usage: dotnet fsi print-export.fsx <file.ndjson>
+// Usage: dotnet fsi print-export.fsx <file.ndjson> [--html <output.html>]
+//
+// With --html the same text is written as a web page, where hovering over any part of it
+// shows the JSON it comes from.
 //
 // Expressions are exported bottom-up, so most lines describe a fragment whose variables
 // are bound by a later line. Such variables are shown as #0, #1, ... where #0 refers to the
@@ -9,30 +12,34 @@
 open System
 open System.Collections.Generic
 open System.IO
+open System.Net
 open System.Text
 open System.Text.Json
 
+/// A value together with the index it was referenced by.
+type Ref<'T> = { Index: int; Value: 'T }
+
 type Level =
     | Zero
-    | Succ of Level
-    | Max of Level * Level
-    | IMax of Level * Level
-    | Param of string
+    | Succ of Ref<Level>
+    | Max of Ref<Level> * Ref<Level>
+    | IMax of Ref<Level> * Ref<Level>
+    | Param of Ref<string>
 
 type ExprKind =
     | BVar of int
-    | Sort of Level
-    | Const of string * Level list
-    | App of Expr * Expr
-    | Lam of Binder * Expr
-    | Pi of Binder * Expr
-    | Let of string * Expr * Expr * Expr
-    | Proj of string * int * Expr
+    | Sort of Ref<Level>
+    | Const of Ref<string> * Ref<Level> list
+    | App of Ref<Expr> * Ref<Expr>
+    | Lam of Binder * Ref<Expr>
+    | Pi of Binder * Ref<Expr>
+    | Let of Ref<string> * Ref<Expr> * Ref<Expr> * Ref<Expr>
+    | Proj of Ref<string> * int * Ref<Expr>
     | NatLit of string
     | StrLit of string
-    | MData of (string * string) list * Expr
+    | MData of Ref<Expr>
 
-and Binder = { Name: string; Type: Expr; Info: string }
+and Binder = { Name: Ref<string>; Type: Ref<Expr>; Info: string }
 
 /// Loose holds the de Bruijn indices that are not bound within the expression.
 and Expr = { Kind: ExprKind; Loose: Set<int> }
@@ -44,12 +51,56 @@ let mkExpr kind =
         match kind with
         | BVar i -> Set.singleton i
         | Sort _ | Const _ | NatLit _ | StrLit _ -> Set.empty
-        | App (f, a) -> Set.union f.Loose a.Loose
-        | Lam (b, body) | Pi (b, body) -> Set.union b.Type.Loose (underBinder body)
-        | Let (_, ty, value, body) -> Set.unionMany [ ty.Loose; value.Loose; underBinder body ]
-        | Proj (_, _, e) | MData (_, e) -> e.Loose
+        | App (f, a) -> Set.union f.Value.Loose a.Value.Loose
+        | Lam (b, body) | Pi (b, body) -> Set.union b.Type.Value.Loose (underBinder body.Value)
+        | Let (_, ty, value, body) ->
+            Set.unionMany [ ty.Value.Loose; value.Value.Loose; underBinder body.Value ]
+        | Proj (_, _, e) | MData e -> e.Value.Loose
 
     { Kind = kind; Loose = loose }
+
+// ---- Text with origins ----
+
+type Text =
+    | Str of string
+    | Cat of Text list
+    /// Text that comes from the described part of the JSON.
+    | From of origin: string * Text
+
+let source path (json: string) text = From(sprintf "%s: %s" path json, text)
+let reference path kind ref text = From(sprintf "%s: %d → %s %d" path ref.Index kind ref.Index, text)
+let nameText path (name: Ref<string>) = reference path "name" name (Str name.Value)
+
+let join separator texts =
+    texts
+    |> List.mapi (fun i text -> if i = 0 then [ text ] else [ Str separator; text ])
+    |> List.concat
+    |> Cat
+
+let plain text =
+    let builder = StringBuilder()
+
+    let rec go = function
+        | Str s -> builder.Append s |> ignore
+        | Cat parts -> List.iter go parts
+        | From (_, inner) -> go inner
+
+    go text
+    builder.ToString()
+
+let html text =
+    let builder = StringBuilder()
+
+    let rec go = function
+        | Str s -> builder.Append(WebUtility.HtmlEncode s) |> ignore
+        | Cat parts -> List.iter go parts
+        | From (origin, inner) ->
+            builder.Append("<span data-from=\"").Append(WebUtility.HtmlEncode origin).Append("\">") |> ignore
+            go inner
+            builder.Append "</span>" |> ignore
+
+    go text
+    builder.ToString()
 
 // ---- Rendering ----
 
@@ -57,36 +108,54 @@ let mkExpr kind =
 let maxNodes = 2000
 
 let rec levelText level =
-    let rec peel n = function
-        | Succ l -> peel (n + 1) l
-        | l -> n, l
+    // Collects the references passed through, innermost first.
+    let rec peel refs = function
+        | Succ l -> peel (l :: refs) l.Value
+        | l -> refs, l
 
-    match peel 0 level with
-    | n, Zero -> string n
-    | 0, Param p -> p
-    | 0, Max (a, b) -> sprintf "max %s %s" (levelAtom a) (levelAtom b)
-    | 0, IMax (a, b) -> sprintf "imax %s %s" (levelAtom a) (levelAtom b)
-    | n, l -> sprintf "%s+%d" (levelAtom l) n
+    let refs, core = peel [] level
+    let throughSuccs text = List.fold (fun text ref -> reference "succ" "level" ref text) text refs
+
+    match core with
+    | Zero -> throughSuccs (Str(string (List.length refs)))
+    | _ when not (List.isEmpty refs) ->
+        Cat [ throughSuccs (levelAtom core); Str(sprintf "+%d" (List.length refs)) ]
+    | Max (a, b) -> levelPair "max" a b
+    | IMax (a, b) -> levelPair "imax" a b
+    | Param p -> nameText "param" p
+    | Succ _ -> failwith "unreachable"
+
+and levelPair key a b =
+    Cat [ Str(key + " ")
+          reference (key + "[0]") "level" a (levelAtom a.Value)
+          Str " "
+          reference (key + "[1]") "level" b (levelAtom b.Value) ]
 
 and levelAtom level =
     let text = levelText level
-    if text.IndexOfAny [| ' '; '+' |] >= 0 then "(" + text + ")" else text
+    if (plain text).IndexOfAny [| ' '; '+' |] >= 0 then Cat [ Str "("; text; Str ")" ] else text
 
-let universes names =
-    if List.isEmpty names then "" else ".{" + String.concat ", " names + "}"
+let universes texts =
+    if List.isEmpty texts then Str "" else Cat [ Str ".{"; join ", " texts; Str "}" ]
 
 let quote (s: string) =
     JsonSerializer.Serialize(s, JsonSerializerOptions(Encoder = Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping))
 
-let binderText name ty info =
+let binderText path (binder: Binder) name ty =
     let left, right =
-        match info with
+        match binder.Info with
         | "implicit" -> "{", "}"
         | "strictImplicit" -> "⦃", "⦄"
         | "instImplicit" -> "[", "]"
         | _ -> "(", ")"
 
-    sprintf "%s%s : %s%s" left name ty right
+    let bracket text = source (path + ".binderInfo") (quote binder.Info) (Str text)
+
+    Cat [ bracket left
+          reference (path + ".name") "name" binder.Name (Str name)
+          Str " : "
+          reference (path + ".type") "expr" binder.Type ty
+          bracket right ]
 
 let exprText expr =
     let budget = ref maxNodes
@@ -97,61 +166,87 @@ let exprText expr =
     // prec: 0 = anything goes, 1 = left of an arrow, 2 = function or argument position
     let rec go ctx prec e =
         if budget.Value <= 0 then
-            "…"
+            Str "…"
         else
             budget.Value <- budget.Value - 1
-            let paren limit text = if prec > limit then "(" + text + ")" else text
+            let paren limit text = if prec > limit then Cat [ Str "("; text; Str ")" ] else text
+            let child path ctx prec (e: Ref<Expr>) = reference path "expr" e (go ctx prec e.Value)
 
             match e.Kind with
             | BVar i ->
-                match List.tryItem i ctx with
-                | Some name -> name
-                | None -> sprintf "#%d" (i - List.length ctx)
-            | Sort Zero -> "Prop"
-            | Sort (Succ Zero) -> "Type"
-            | Sort (Succ l) -> paren 1 ("Type " + levelAtom l)
-            | Sort l -> paren 1 ("Sort " + levelAtom l)
-            | Const (name, us) -> name + universes (List.map levelText us)
+                let name =
+                    match List.tryItem i ctx with
+                    | Some name -> name
+                    | None -> sprintf "#%d" (i - List.length ctx)
+
+                source "bvar" (string i) (Str name)
+            | Sort l ->
+                match l.Value with
+                | Zero -> reference "sort" "level" l (Str "Prop")
+                | Succ { Value = Zero } -> reference "sort" "level" l (Str "Type")
+                | Succ inner ->
+                    let argument = reference "succ" "level" inner (levelAtom inner.Value)
+                    paren 1 (Cat [ Str "Type "; reference "sort" "level" l argument ])
+                | level -> paren 1 (Cat [ Str "Sort "; reference "sort" "level" l (levelAtom level) ])
+            | Const (name, us) ->
+                let us = us |> List.mapi (fun i u -> reference (sprintf "const.us[%d]" i) "level" u (levelText u.Value))
+                Cat [ nameText "const.name" name; universes us ]
             | App _ ->
-                let rec spine args e =
+                let rec spine e =
                     match e.Kind with
-                    | App (f, a) -> spine (a :: args) f
-                    | _ -> e :: args
+                    | App (f, a) ->
+                        let fn = reference "app.fn" "expr" f (spine f.Value)
+                        Cat [ fn; Str " "; child "app.arg" ctx 2 a ]
+                    | _ -> go ctx 2 e
 
-                spine [] e |> List.map (go ctx 2) |> String.concat " " |> paren 1
-            | Lam _ ->
-                let rec telescope ctx binders e =
-                    match e.Kind with
-                    | Lam (b, body) when budget.Value > 0 ->
-                        let name = fresh ctx b.Name
-                        telescope (name :: ctx) (binderText name (go ctx 0 b.Type) b.Info :: binders) body
-                    | _ -> sprintf "fun %s => %s" (binders |> List.rev |> String.concat " ") (go ctx 0 e)
+                paren 1 (spine e)
+            | Lam (b, body) ->
+                let rec telescope ctx (b: Binder) (body: Ref<Expr>) =
+                    let name = fresh ctx b.Name.Value
+                    let binder = binderText "lam" b name (go ctx 0 b.Type.Value)
+                    let ctx = name :: ctx
 
-                paren 0 (telescope ctx [] e)
+                    match body.Value.Kind with
+                    | Lam (b, inner) when budget.Value > 0 ->
+                        Cat [ binder; Str " "; reference "lam.body" "expr" body (telescope ctx b inner) ]
+                    | _ -> Cat [ binder; Str " => "; child "lam.body" ctx 0 body ]
+
+                paren 0 (Cat [ Str "fun "; telescope ctx b body ])
             | Pi (b, body) when isArrow b body ->
-                let domain = go ctx 1 b.Type
-                paren 0 (sprintf "%s → %s" domain (go ("_" :: ctx) 0 body))
-            | Pi _ ->
-                let rec telescope ctx binders e =
-                    match e.Kind with
-                    | Pi (b, body) when budget.Value > 0 && not (isArrow b body) ->
-                        let name = fresh ctx b.Name
-                        telescope (name :: ctx) (binderText name (go ctx 0 b.Type) b.Info :: binders) body
-                    | _ -> sprintf "∀ %s, %s" (binders |> List.rev |> String.concat " ") (go ctx 0 e)
+                let domain = child "forallE.type" ctx 1 b.Type
+                paren 0 (Cat [ domain; Str " → "; child "forallE.body" ("_" :: ctx) 0 body ])
+            | Pi (b, body) ->
+                let rec telescope ctx (b: Binder) (body: Ref<Expr>) =
+                    let name = fresh ctx b.Name.Value
+                    let binder = binderText "forallE" b name (go ctx 0 b.Type.Value)
+                    let ctx = name :: ctx
 
-                paren 0 (telescope ctx [] e)
+                    match body.Value.Kind with
+                    | Pi (b, inner) when budget.Value > 0 && not (isArrow b inner) ->
+                        Cat [ binder; Str " "; reference "forallE.body" "expr" body (telescope ctx b inner) ]
+                    | _ -> Cat [ binder; Str ", "; child "forallE.body" ctx 0 body ]
+
+                paren 0 (Cat [ Str "∀ "; telescope ctx b body ])
             | Let (name, ty, value, body) ->
-                let name = fresh ctx name
-                let ty = go ctx 0 ty
-                let value = go ctx 0 value
-                paren 0 (sprintf "let %s : %s := %s; %s" name ty value (go (name :: ctx) 0 body))
-            | Proj (_, idx, e) -> sprintf "%s.%d" (go ctx 2 e) (idx + 1)
-            | NatLit n -> n
-            | StrLit s -> quote s
-            | MData (_, e) -> go ctx prec e
+                let shown = fresh ctx name.Value
+
+                paren 0 (Cat [ Str "let "
+                               reference "letE.name" "name" name (Str shown)
+                               Str " : "
+                               child "letE.type" ctx 0 ty
+                               Str " := "
+                               child "letE.value" ctx 0 value
+                               Str "; "
+                               child "letE.body" (shown :: ctx) 0 body ])
+            | Proj (_, idx, e) ->
+                let field = source "proj.idx" (string idx) (Str(string (idx + 1)))
+                Cat [ child "proj.struct" ctx 2 e; Str "."; field ]
+            | NatLit n -> source "natVal" (quote n) (Str n)
+            | StrLit s -> source "strVal" (quote s) (Str(quote s))
+            | MData e -> child "mdata.expr" ctx prec e
 
     and isArrow b body =
-        b.Info = "default" && not (body.Loose.Contains 0)
+        b.Info = "default" && not (body.Value.Loose.Contains 0)
 
     go [] 0 expr
 
@@ -177,30 +272,46 @@ let exprs = Dictionary<int, Expr>()
 names[0] <- "[anonymous]"
 levels[0] <- Zero
 
-let lookup kind (table: Dictionary<int, 'T>) index =
+let lookup kind (table: Dictionary<int, 'T>) (json: JsonElement) =
+    let index = json.GetInt32()
+
     match table.TryGetValue index with
-    | true, value -> value
+    | true, value -> { Index = index; Value = value }
     | _ -> failwithf "%s %d is used before it is defined" kind index
 
-let nameRef (json: JsonElement) = lookup "name" names (json.GetInt32())
-let levelRef (json: JsonElement) = lookup "level" levels (json.GetInt32())
-let exprRef (json: JsonElement) = lookup "expr" exprs (json.GetInt32())
+let nameRef json = lookup "name" names json
+let levelRef json = lookup "level" levels json
+let exprRef json = lookup "expr" exprs json
 let nameAt key json = nameRef (field key json)
 let exprAt key json = exprRef (field key json)
-let namesAt key json = field key json |> items |> List.map nameRef
+
+/// Text that comes from a field which is not an index.
+let fieldText path key json text =
+    source (path + "." + key) ((field key json).GetRawText()) (Str text)
+
+let stringText path key json = fieldText path key json (str key json)
+let countText path key json = fieldText path key json (string (int key json))
+
+let nameAtText path key json = nameText (path + "." + key) (nameAt key json)
+
+let exprAtText path key json =
+    let expr = exprAt key json
+    reference (path + "." + key) "expr" expr (exprText expr.Value)
 
 let readName json =
-    let append (json: JsonElement) part =
-        match int "pre" json with
-        | 0 -> part
-        | pre -> lookup "name" names pre + "." + part
+    let append path (json: JsonElement) part =
+        if int "pre" json = 0 then part else Cat [ nameAtText path "pre" json; Str "."; part ]
 
     match json with
     | Has "str" s ->
         let part = str "str" s
-        append s (if part |> Seq.exists (fun c -> c = '.' || Char.IsWhiteSpace c) then "«" + part + "»" else part)
-    | Has "num" n -> append n ((field "i" n).GetRawText())
+        let needsQuotes = part |> Seq.exists (fun c -> c = '.' || Char.IsWhiteSpace c)
+        append "str" s (fieldText "str" "str" s (if needsQuotes then "«" + part + "»" else part))
+    | Has "num" n -> append "num" n (fieldText "num" "i" n ((field "i" n).GetRawText()))
     | _ -> failwith "unknown kind of name"
+
+/// Describes the kind of an item, which comes from the key holding its contents.
+let described key (json: JsonElement) text = source key (json.GetRawText()) (Str text)
 
 let readLevel json =
     let pair json =
@@ -209,10 +320,10 @@ let readLevel json =
         | _ -> failwith "expected exactly two levels"
 
     match json with
-    | Has "succ" l -> "successor", Succ (levelRef l)
-    | Has "max" ls -> "maximum", Max (pair ls)
-    | Has "imax" ls -> "impredicative maximum", IMax (pair ls)
-    | Has "param" n -> "parameter", Param (nameRef n)
+    | Has "succ" l -> described "succ" l "successor", Succ(levelRef l)
+    | Has "max" ls -> described "max" ls "maximum", Max(pair ls)
+    | Has "imax" ls -> described "imax" ls "impredicative maximum", IMax(pair ls)
+    | Has "param" n -> described "param" n "parameter", Param(nameRef n)
     | _ -> failwith "unknown kind of level"
 
 let readExpr json =
@@ -221,92 +332,132 @@ let readExpr json =
 
     let description, kind =
         match json with
-        | Has "bvar" i -> "bound variable", BVar (i.GetInt32())
-        | Has "sort" l -> "sort", Sort (levelRef l)
-        | Has "const" c -> "constant", Const (nameAt "name" c, field "us" c |> items |> List.map levelRef)
-        | Has "app" a -> "application", App (exprAt "fn" a, exprAt "arg" a)
-        | Has "lam" l -> "function", Lam (binder l, exprAt "body" l)
-        | Has "forallE" p -> "function type", Pi (binder p, exprAt "body" p)
-        | Has "letE" l -> "let", Let (nameAt "name" l, exprAt "type" l, exprAt "value" l, exprAt "body" l)
-        | Has "proj" p -> "field of " + nameAt "typeName" p, Proj (nameAt "typeName" p, int "idx" p, exprAt "struct" p)
-        | Has "natVal" n -> "number", NatLit (n.GetString())
-        | Has "strVal" s -> "string", StrLit (s.GetString())
+        | Has "bvar" i -> described "bvar" i "bound variable", BVar(i.GetInt32())
+        | Has "sort" l -> described "sort" l "sort", Sort(levelRef l)
+        | Has "const" c ->
+            described "const" c "constant", Const(nameAt "name" c, field "us" c |> items |> List.map levelRef)
+        | Has "app" a -> described "app" a "application", App(exprAt "fn" a, exprAt "arg" a)
+        | Has "lam" l -> described "lam" l "function", Lam(binder l, exprAt "body" l)
+        | Has "forallE" p -> described "forallE" p "function type", Pi(binder p, exprAt "body" p)
+        | Has "letE" l ->
+            described "letE" l "let", Let(nameAt "name" l, exprAt "type" l, exprAt "value" l, exprAt "body" l)
+        | Has "proj" p ->
+            Cat [ described "proj" p "field of "; nameAtText "proj" "typeName" p ],
+            Proj(nameAt "typeName" p, int "idx" p, exprAt "struct" p)
+        | Has "natVal" n -> described "natVal" n "number", NatLit(n.GetString())
+        | Has "strVal" s -> described "strVal" s "string", StrLit(s.GetString())
         | Has "mdata" m ->
-            let data = [ for p in (field "data" m).EnumerateObject() -> p.Name, p.Value.ToString() ]
-            let shown = data |> List.map (fun (k, v) -> k + "=" + v) |> String.concat ", "
-            sprintf "annotated {%s}" shown, MData (data, exprAt "expr" m)
+            let data =
+                [ for p in (field "data" m).EnumerateObject() ->
+                      source ("mdata.data." + p.Name) (p.Value.GetRawText()) (Str(p.Name + "=" + p.Value.ToString())) ]
+
+            Cat [ described "mdata" m "annotated"; Str " {"; join ", " data; Str "}" ], MData(exprAt "expr" m)
         | _ -> failwith "unknown kind of expression"
 
     description, mkExpr kind
 
-let signature json =
-    nameAt "name" json + universes (namesAt "levelParams" json) + " : " + exprText (exprAt "type" json)
+let signature path json =
+    let levelParams =
+        field "levelParams" json
+        |> items
+        |> List.mapi (fun i name -> nameText (sprintf "%s.levelParams[%d]" path i) (nameRef name))
 
-let withValue json = [ signature json; "  := " + exprText (exprAt "value" json) ]
-let unsafePrefix json = if flag "isUnsafe" json then "unsafe " else ""
+    Cat [ nameAtText path "name" json; universes levelParams; Str " : "; exprAtText path "type" json ]
+
+let valueLine path json = Cat [ Str "  := "; exprAtText path "value" json ]
+
+let unsafePrefix path json =
+    if flag "isUnsafe" json then fieldText path "isUnsafe" json "unsafe " else Str ""
 
 let describeInductive json =
-    [ for t in field "types" json |> items do
+    let indexed key json = field key json |> items |> List.indexed
+
+    [ for i, t in indexed "types" json do
+          let path = sprintf "inductive.types[%d]" i
+
           let traits =
-              [ sprintf "%d parameters" (int "numParams" t)
-                sprintf "%d indices" (int "numIndices" t)
-                if int "numNested" t > 0 then sprintf "%d nested" (int "numNested" t)
-                if flag "isRec" t then "recursive"
-                if flag "isReflexive" t then "reflexive" ]
+              [ Cat [ countText path "numParams" t; Str " parameters" ]
+                Cat [ countText path "numIndices" t; Str " indices" ]
+                if int "numNested" t > 0 then Cat [ countText path "numNested" t; Str " nested" ]
+                if flag "isRec" t then fieldText path "isRec" t "recursive"
+                if flag "isReflexive" t then fieldText path "isReflexive" t "reflexive" ]
 
-          unsafePrefix t + signature t
-          "  (" + String.concat ", " traits + ")"
+          Cat [ unsafePrefix path t; signature path t ]
+          Cat [ Str "  ("; join ", " traits; Str ")" ]
 
-      for c in field "ctors" json |> items do
-          sprintf "constructor %s  (%d fields)" (signature c) (int "numFields" c)
+      for i, c in indexed "ctors" json do
+          let path = sprintf "inductive.ctors[%d]" i
+          Cat [ Str "constructor "; signature path c; Str "  ("; countText path "numFields" c; Str " fields)" ]
 
-      for r in field "recs" json |> items do
-          "recursor " + signature r
-          if flag "k" r then "  (supports K-like reduction)"
+      for i, r in indexed "recs" json do
+          let path = sprintf "inductive.recs[%d]" i
+          Cat [ Str "recursor "; signature path r ]
+          if flag "k" r then Cat [ Str "  ("; fieldText path "k" r "supports K-like reduction"; Str ")" ]
 
-          for rule in field "rules" r |> items do
-              sprintf "  on %s: %s" (nameAt "ctor" rule) (exprText (exprAt "rhs" rule)) ]
+          for j, rule in indexed "rules" r do
+              let path = sprintf "%s.rules[%d]" path j
+              Cat [ Str "  on "; nameAtText path "ctor" rule; Str ": "; exprAtText path "rhs" rule ] ]
 
 /// Returns a label for the line and one or more lines of text.
 let interpret (json: JsonElement) =
+    let label kind key (index: JsonElement) =
+        Cat [ Str(kind + " "); source key (index.GetRawText()) (Str(index.GetRawText())) ]
+
     match json with
     | Has "meta" m ->
-        let exporter, lean = field "exporter" m, field "lean" m
+        let part key name = stringText ("meta." + key) name (field key m)
 
-        "metadata",
-        [ sprintf "exported by %s %s from Lean %s (commit %s), format %s"
-              (str "name" exporter) (str "version" exporter)
-              (str "version" lean) (str "githash" lean)
-              (field "format" m |> str "version") ]
+        Str "metadata",
+        [ Cat [ Str "exported by "; part "exporter" "name"; Str " "; part "exporter" "version"
+                Str " from Lean "; part "lean" "version"
+                Str " (commit "; part "lean" "githash"
+                Str "), format "; part "format" "version" ] ]
     | Has "in" i ->
         let name = readName json
-        names[i.GetInt32()] <- name
-        sprintf "name %d" (i.GetInt32()), [ name ]
+        names[i.GetInt32()] <- plain name
+        label "name" "in" i, [ name ]
     | Has "il" i ->
         let description, level = readLevel json
         levels[i.GetInt32()] <- level
-        sprintf "level %d" (i.GetInt32()), [ sprintf "%s: %s" description (levelText level) ]
+        label "level" "il" i, [ Cat [ description; Str ": "; levelText level ] ]
     | Has "ie" i ->
         let description, expr = readExpr json
         exprs[i.GetInt32()] <- expr
-        sprintf "expr %d" (i.GetInt32()), [ sprintf "%s: %s" description (exprText expr) ]
-    | Has "axiom" a -> "axiom", [ unsafePrefix a + signature a ]
-    | Has "thm" t -> "theorem", withValue t
-    | Has "opaque" o -> "opaque", (match withValue o with s :: rest -> (unsafePrefix o + s) :: rest | [] -> [])
-    | Has "quot" q -> "quotient", [ sprintf "(%s) %s" (str "kind" q) (signature q) ]
+        label "expr" "ie" i, [ Cat [ description; Str ": "; exprText expr ] ]
+    | Has "axiom" a -> Str "axiom", [ Cat [ unsafePrefix "axiom" a; signature "axiom" a ] ]
+    | Has "thm" t -> Str "theorem", [ signature "thm" t; valueLine "thm" t ]
+    | Has "opaque" o ->
+        Str "opaque", [ Cat [ unsafePrefix "opaque" o; signature "opaque" o ]; valueLine "opaque" o ]
+    | Has "quot" q -> Str "quotient", [ Cat [ Str "("; stringText "quot" "kind" q; Str ") "; signature "quot" q ] ]
     | Has "def" d ->
         let hints =
             match field "hints" d with
             | Has "regular" height -> sprintf "regular, height %s" (height.GetRawText())
             | h -> h.GetString()
 
-        "definition", withValue d @ [ sprintf "  (%s, reducibility: %s)" (str "safety" d) hints ]
-    | Has "inductive" i -> "inductive", describeInductive i
+        Str "definition",
+        [ signature "def" d
+          valueLine "def" d
+          Cat [ Str "  ("; stringText "def" "safety" d
+                Str ", reducibility: "; fieldText "def" "hints" d hints; Str ")" ] ]
+    | Has "inductive" i -> Str "inductive", describeInductive i
     | _ -> failwith "unknown kind of line"
 
 // ---- Main ----
 
-let run path =
+/// Lays out an item in columns, giving one text for each line of output.
+let layout (lineNumber: int) label text =
+    let padding = String(' ', max 0 (10 - (plain label).Length))
+
+    text
+    |> List.mapi (fun i part ->
+        if i = 0 then
+            Cat [ Str(sprintf "%5d  " lineNumber); label; Str(padding + "  "); part ]
+        else
+            Cat [ Str(String(' ', 19)); part ])
+
+/// Calls emit with the JSON and the interpretation of each line.
+let run path emit =
     let mutable lineNumber = 0
 
     try
@@ -316,26 +467,101 @@ let run path =
             if not (String.IsNullOrWhiteSpace line) then
                 use document = JsonDocument.Parse line
                 let label, text = interpret document.RootElement
-
-                text
-                |> List.iteri (fun i part ->
-                    if i = 0 then
-                        printfn "%5d  %-10s  %s" lineNumber label part
-                    else
-                        printfn "%19s%s" "" part)
+                emit line (layout lineNumber label text)
 
         0
     with e ->
         eprintfn "%s, line %d: %s" path lineNumber e.Message
         1
 
+let printText _ lines =
+    for line in lines do
+        printfn "%s" (plain line)
+
+let htmlStart = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>{title}</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 1.5rem; font-family: system-ui, sans-serif; }
+  main { font: 13px/1.6 ui-monospace, Consolas, monospace; width: max-content; min-width: 100%; }
+  .item { white-space: pre; }
+  .item:hover { background: light-dark(#f1f4f8, #23272e); }
+  [data-from]:hover:not(:has([data-from]:hover)) { background: light-dark(#ffe08a, #6b5200); border-radius: 2px; }
+  #hint {
+    position: fixed; max-width: min(56rem, 90vw); padding: .5rem .7rem; pointer-events: none;
+    font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+    color: #f5f5f5; background: #1b1f24; border: 1px solid #58606a; border-radius: 6px;
+  }
+</style>
+</head>
+<body>
+<h1>{title}</h1>
+<p>Point at any part of the text to see which JSON field it comes from. Indices are followed from
+one item to the next, one per line. Point at the line number or the empty space to see the whole JSON.</p>
+<main>
+"""
+
+let htmlEnd = """</main>
+<div id="hint" hidden></div>
+<script>
+  const hint = document.getElementById("hint");
+
+  function describe(target, item) {
+    const chain = [];
+    for (let part = target.closest("[data-from]"); part; part = part.parentElement.closest("[data-from]"))
+      chain.unshift(part.dataset.from);
+    if (chain.length === 0) return item.dataset.json;
+    if (chain.length > 14) chain.splice(5, chain.length - 13, `… ${chain.length - 13} more …`);
+    return chain.join("\n");
+  }
+
+  document.addEventListener("mousemove", event => {
+    const item = event.target.closest(".item");
+    hint.hidden = !item;
+    if (!item) return;
+    hint.textContent = describe(event.target, item);
+    const { width, height } = hint.getBoundingClientRect();
+    const below = event.clientY + 18;
+    hint.style.left = Math.max(4, Math.min(event.clientX + 12, innerWidth - width - 8)) + "px";
+    hint.style.top = (below + height < innerHeight ? below : Math.max(4, event.clientY - height - 12)) + "px";
+  });
+  document.addEventListener("scroll", () => hint.hidden = true);
+  document.documentElement.addEventListener("mouseleave", () => hint.hidden = true);
+</script>
+</body>
+</html>
+"""
+
+let writeHtml (input: string) (output: string) =
+    use writer = new StreamWriter(output, false, UTF8Encoding false)
+    writer.NewLine <- "\n"
+    writer.Write(htmlStart.Replace("{title}", WebUtility.HtmlEncode(Path.GetFileName input)))
+
+    let result =
+        run input (fun json lines ->
+            let text = lines |> List.map html |> String.concat "\n"
+            writer.WriteLine("<div class=\"item\" data-json=\"" + WebUtility.HtmlEncode json + "\">" + text + "</div>"))
+
+    writer.Write htmlEnd
+    result
+
 Console.OutputEncoding <- UTF8Encoding false
 
-match fsi.CommandLineArgs with
-| [| _; path |] when File.Exists path -> exit (run path)
-| [| _; path |] ->
-    eprintfn "File not found: %s" path
-    exit 1
-| _ ->
-    eprintfn "Usage: dotnet fsi print-export.fsx <file.ndjson>"
-    exit 1
+let fail message =
+    eprintfn "%s" message
+    1
+
+let exitCode =
+    match List.ofArray fsi.CommandLineArgs with
+    | _ :: input :: _ when not (input.StartsWith "--") && not (File.Exists input) -> fail ("File not found: " + input)
+    | [ _; input ] when not (input.StartsWith "--") -> run input printText
+    | [ _; input; "--html"; output ] when Path.GetFullPath input = Path.GetFullPath output ->
+        fail "The output file must differ from the input file"
+    | [ _; input; "--html"; output ] -> writeHtml input output
+    | _ -> fail "Usage: dotnet fsi print-export.fsx <file.ndjson> [--html <output.html>]"
+
+exit exitCode
