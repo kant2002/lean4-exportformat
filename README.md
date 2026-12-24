@@ -21,7 +21,7 @@ Print human readable version
 dotnet fsi print-export.fsx examples\AndSwap.ndjson > examples\AndSwap.md
 ```
 
-[Human readable export output](examples\AndSwap.md)
+[Human readable export output](examples/AndSwap.txt)
 
 ## License
 
