@@ -15,6 +15,14 @@ $env:LEAN_PATH = '.'
 Remove-Item AndSwap.olean
 ```
 
+Print human readable version
+
+```
+dotnet fsi print-export.fsx examples\AndSwap.ndjson > examples\AndSwap.md
+```
+
+[Human readable export output](examples\AndSwap.md)
+
 ## License
 
 [MIT](LICENSE)
