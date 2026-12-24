@@ -1,0 +1,1416 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://lean-lang.org/schemas/export-schema.json",
+  "title": "Lean 4 Export Format Schema",
+  "description": "JSON Schema definition for the types used in the Lean 4 NDJSON export format (LeanExport.Basic).",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/ExportItem"
+    },
+    {
+      "$ref": "#/definitions/ExportFile"
+    }
+  ],
+  "definitions": {
+    "ExportItem": {
+      "title": "ExportItem",
+      "description": "A single line item in the Lean 4 NDJSON export format.",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/MetadataEntry"
+        },
+        {
+          "$ref": "#/definitions/NameEntry"
+        },
+        {
+          "$ref": "#/definitions/LevelEntry"
+        },
+        {
+          "$ref": "#/definitions/ExprEntry"
+        },
+        {
+          "$ref": "#/definitions/ConstantEntry"
+        }
+      ]
+    },
+    "ExportFile": {
+      "title": "ExportFile",
+      "description": "The complete sequence of export items when loaded as a JSON array.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ExportItem"
+      }
+    },
+    "NameIndex": {
+      "title": "NameIndex",
+      "description": "Index referencing an exported Name (0 represents Name.anonymous).",
+      "type": "integer",
+      "minimum": 0
+    },
+    "LevelIndex": {
+      "title": "LevelIndex",
+      "description": "Index referencing an exported Level (0 represents Level.zero).",
+      "type": "integer",
+      "minimum": 0
+    },
+    "ExprIndex": {
+      "title": "ExprIndex",
+      "description": "Index referencing an exported Expr.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "BinderInfo": {
+      "title": "BinderInfo",
+      "description": "Binder information for lambda and forall expressions.",
+      "type": "string",
+      "enum": [
+        "default",
+        "implicit",
+        "strictImplicit",
+        "instImplicit"
+      ]
+    },
+    "ReducibilityHints": {
+      "title": "ReducibilityHints",
+      "description": "Elaboration reducibility hints for definition evaluation.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "opaque",
+            "abbrev"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "regular": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Elaboration height / order for regular definitions."
+            }
+          },
+          "required": [
+            "regular"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "QuotKind": {
+      "title": "QuotKind",
+      "description": "Kind of quotient constant declaration.",
+      "type": "string",
+      "enum": [
+        "type",
+        "ctor",
+        "lift",
+        "ind"
+      ]
+    },
+    "DefinitionSafety": {
+      "title": "DefinitionSafety",
+      "description": "Safety level of a definition.",
+      "type": "string",
+      "enum": [
+        "unsafe",
+        "safe",
+        "partial"
+      ]
+    },
+    "KVMap": {
+      "title": "KVMap",
+      "description": "Key-value metadata map represented as a string-to-string dictionary.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "Metadata": {
+      "title": "Metadata",
+      "description": "Metadata describing the Lean version, git commit hash, and export format version.",
+      "type": "object",
+      "properties": {
+        "exporter": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "version"
+          ],
+          "additionalProperties": false
+        },
+        "lean": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string"
+            },
+            "githash": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "githash"
+          ],
+          "additionalProperties": false
+        },
+        "format": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "exporter",
+        "lean",
+        "format"
+      ],
+      "additionalProperties": false
+    },
+    "MetadataEntry": {
+      "title": "MetadataEntry",
+      "description": "Initial line emitted by the exporter providing environment metadata.",
+      "type": "object",
+      "properties": {
+        "meta": {
+          "$ref": "#/definitions/Metadata"
+        }
+      },
+      "required": [
+        "meta"
+      ],
+      "additionalProperties": false
+    },
+    "NameStr": {
+      "title": "NameStr",
+      "description": "A hierarchical Name component with a string label.",
+      "type": "object",
+      "properties": {
+        "pre": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Prefix name index."
+        },
+        "str": {
+          "type": "string",
+          "description": "String component."
+        }
+      },
+      "required": [
+        "pre",
+        "str"
+      ],
+      "additionalProperties": false
+    },
+    "NameNum": {
+      "title": "NameNum",
+      "description": "A hierarchical Name component with a numeric index.",
+      "type": "object",
+      "properties": {
+        "pre": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Prefix name index."
+        },
+        "i": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Numeric component."
+        }
+      },
+      "required": [
+        "pre",
+        "i"
+      ],
+      "additionalProperties": false
+    },
+    "NameStrEntry": {
+      "title": "NameStrEntry",
+      "description": "Export entry registering a string-component Name.",
+      "type": "object",
+      "properties": {
+        "in": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "The assigned index for this Name."
+        },
+        "str": {
+          "$ref": "#/definitions/NameStr"
+        }
+      },
+      "required": [
+        "in",
+        "str"
+      ],
+      "additionalProperties": false
+    },
+    "NameNumEntry": {
+      "title": "NameNumEntry",
+      "description": "Export entry registering a numeric-component Name.",
+      "type": "object",
+      "properties": {
+        "in": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "The assigned index for this Name."
+        },
+        "num": {
+          "$ref": "#/definitions/NameNum"
+        }
+      },
+      "required": [
+        "in",
+        "num"
+      ],
+      "additionalProperties": false
+    },
+    "NameEntry": {
+      "title": "NameEntry",
+      "description": "An export line defining a Name.",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/NameStrEntry"
+        },
+        {
+          "$ref": "#/definitions/NameNumEntry"
+        }
+      ]
+    },
+    "LevelSuccEntry": {
+      "title": "LevelSuccEntry",
+      "description": "Export entry registering a successor universe level (Level.succ).",
+      "type": "object",
+      "properties": {
+        "il": {
+          "$ref": "#/definitions/LevelIndex",
+          "description": "The assigned index for this universe Level."
+        },
+        "succ": {
+          "$ref": "#/definitions/LevelIndex",
+          "description": "Level index of the predecessor."
+        }
+      },
+      "required": [
+        "il",
+        "succ"
+      ],
+      "additionalProperties": false
+    },
+    "LevelMaxEntry": {
+      "title": "LevelMaxEntry",
+      "description": "Export entry registering a maximum universe level (Level.max).",
+      "type": "object",
+      "properties": {
+        "il": {
+          "$ref": "#/definitions/LevelIndex",
+          "description": "The assigned index for this universe Level."
+        },
+        "max": {
+          "type": "array",
+          "description": "Two level indices representing the operands to Level.max.",
+          "items": {
+            "$ref": "#/definitions/LevelIndex"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "required": [
+        "il",
+        "max"
+      ],
+      "additionalProperties": false
+    },
+    "LevelImaxEntry": {
+      "title": "LevelImaxEntry",
+      "description": "Export entry registering an imax universe level (Level.imax).",
+      "type": "object",
+      "properties": {
+        "il": {
+          "$ref": "#/definitions/LevelIndex",
+          "description": "The assigned index for this universe Level."
+        },
+        "imax": {
+          "type": "array",
+          "description": "Two level indices representing the operands to Level.imax.",
+          "items": {
+            "$ref": "#/definitions/LevelIndex"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "required": [
+        "il",
+        "imax"
+      ],
+      "additionalProperties": false
+    },
+    "LevelParamEntry": {
+      "title": "LevelParamEntry",
+      "description": "Export entry registering a universe level parameter (Level.param).",
+      "type": "object",
+      "properties": {
+        "il": {
+          "$ref": "#/definitions/LevelIndex",
+          "description": "The assigned index for this universe Level."
+        },
+        "param": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the level parameter."
+        }
+      },
+      "required": [
+        "il",
+        "param"
+      ],
+      "additionalProperties": false
+    },
+    "LevelEntry": {
+      "title": "LevelEntry",
+      "description": "An export line defining a universe Level.",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/LevelSuccEntry"
+        },
+        {
+          "$ref": "#/definitions/LevelMaxEntry"
+        },
+        {
+          "$ref": "#/definitions/LevelImaxEntry"
+        },
+        {
+          "$ref": "#/definitions/LevelParamEntry"
+        }
+      ]
+    },
+    "ExprConst": {
+      "title": "ExprConst",
+      "description": "A constant expression with universe level arguments.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the constant."
+        },
+        "us": {
+          "type": "array",
+          "description": "List of universe level argument indices.",
+          "items": {
+            "$ref": "#/definitions/LevelIndex"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "us"
+      ],
+      "additionalProperties": false
+    },
+    "ExprApp": {
+      "title": "ExprApp",
+      "description": "Function application expression.",
+      "type": "object",
+      "properties": {
+        "fn": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the function being applied."
+        },
+        "arg": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the argument."
+        }
+      },
+      "required": [
+        "fn",
+        "arg"
+      ],
+      "additionalProperties": false
+    },
+    "ExprLam": {
+      "title": "ExprLam",
+      "description": "Lambda abstraction expression.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the bound variable."
+        },
+        "type": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the binder domain type."
+        },
+        "body": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the lambda body."
+        },
+        "binderInfo": {
+          "$ref": "#/definitions/BinderInfo"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "body",
+        "binderInfo"
+      ],
+      "additionalProperties": false
+    },
+    "ExprForallE": {
+      "title": "ExprForallE",
+      "description": "Dependent function type (forall/Pi) expression.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the bound variable."
+        },
+        "type": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the domain type."
+        },
+        "body": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the codomain type body."
+        },
+        "binderInfo": {
+          "$ref": "#/definitions/BinderInfo"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "body",
+        "binderInfo"
+      ],
+      "additionalProperties": false
+    },
+    "ExprLetE": {
+      "title": "ExprLetE",
+      "description": "Let-binding expression.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the let-bound variable."
+        },
+        "type": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the variable's type."
+        },
+        "value": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the assigned value."
+        },
+        "body": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the let body."
+        },
+        "nondep": {
+          "type": "boolean",
+          "description": "Optimization flag indicating non-dependent let binding."
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "value",
+        "body",
+        "nondep"
+      ],
+      "additionalProperties": false
+    },
+    "ExprProj": {
+      "title": "ExprProj",
+      "description": "Structure projection expression.",
+      "type": "object",
+      "properties": {
+        "typeName": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the structure type."
+        },
+        "idx": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "0-based field index of the projection."
+        },
+        "struct": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the structure value."
+        }
+      },
+      "required": [
+        "typeName",
+        "idx",
+        "struct"
+      ],
+      "additionalProperties": false
+    },
+    "ExprMData": {
+      "title": "ExprMData",
+      "description": "Expression annotated with metadata.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "$ref": "#/definitions/KVMap",
+          "description": "Metadata key-value pairs."
+        },
+        "expr": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the wrapped expression."
+        }
+      },
+      "required": [
+        "data",
+        "expr"
+      ],
+      "additionalProperties": false
+    },
+    "ExprBVarEntry": {
+      "title": "ExprBVarEntry",
+      "description": "Export entry registering a bound variable (Expr.bvar).",
+      "type": "object",
+      "properties": {
+        "ie": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "The assigned index for this Expr."
+        },
+        "bvar": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "de Bruijn index."
+        }
+      },
+      "required": [
+        "ie",
+        "bvar"
+      ],
+      "additionalProperties": false
+    },
+    "ExprSortEntry": {
+      "title": "ExprSortEntry",
+      "description": "Export entry registering a sort expression (Expr.sort).",
+      "type": "object",
+      "properties": {
+        "ie": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "The assigned index for this Expr."
+        },
+        "sort": {
+          "$ref": "#/definitions/LevelIndex",
+          "description": "Universe level index of the sort."
+        }
+      },
+      "required": [
+        "ie",
+        "sort"
+      ],
+      "additionalProperties": false
+    },
+    "ExprConstEntry": {
+      "title": "ExprConstEntry",
+      "description": "Export entry registering a constant expression (Expr.const).",
+      "type": "object",
+      "properties": {
+        "ie": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "The assigned index for this Expr."
+        },
+        "const": {
+          "$ref": "#/definitions/ExprConst"
+        }
+      },
+      "required": [
+        "ie",
+        "const"
+      ],
+      "additionalProperties": false
+    },
+    "ExprAppEntry": {
+      "title": "ExprAppEntry",
+      "description": "Export entry registering an application expression (Expr.app).",
+      "type": "object",
+      "properties": {
+        "ie": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "The assigned index for this Expr."
+        },
+        "app": {
+          "$ref": "#/definitions/ExprApp"
+        }
+      },
+      "required": [
+        "ie",
+        "app"
+      ],
+      "additionalProperties": false
+    },
+    "ExprLamEntry": {
+      "title": "ExprLamEntry",
+      "description": "Export entry registering a lambda expression (Expr.lam).",
+      "type": "object",
+      "properties": {
+        "ie": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "The assigned index for this Expr."
+        },
+        "lam": {
+          "$ref": "#/definitions/ExprLam"
+        }
+      },
+      "required": [
+        "ie",
+        "lam"
+      ],
+      "additionalProperties": false
+    },
+    "ExprForallEEntry": {
+      "title": "ExprForallEEntry",
+      "description": "Export entry registering a forall expression (Expr.forallE).",
+      "type": "object",
+      "properties": {
+        "ie": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "The assigned index for this Expr."
+        },
+        "forallE": {
+          "$ref": "#/definitions/ExprForallE"
+        }
+      },
+      "required": [
+        "ie",
+        "forallE"
+      ],
+      "additionalProperties": false
+    },
+    "ExprLetEEntry": {
+      "title": "ExprLetEEntry",
+      "description": "Export entry registering a let binding expression (Expr.letE).",
+      "type": "object",
+      "properties": {
+        "ie": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "The assigned index for this Expr."
+        },
+        "letE": {
+          "$ref": "#/definitions/ExprLetE"
+        }
+      },
+      "required": [
+        "ie",
+        "letE"
+      ],
+      "additionalProperties": false
+    },
+    "ExprProjEntry": {
+      "title": "ExprProjEntry",
+      "description": "Export entry registering a structure projection expression (Expr.proj).",
+      "type": "object",
+      "properties": {
+        "ie": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "The assigned index for this Expr."
+        },
+        "proj": {
+          "$ref": "#/definitions/ExprProj"
+        }
+      },
+      "required": [
+        "ie",
+        "proj"
+      ],
+      "additionalProperties": false
+    },
+    "ExprNatLitEntry": {
+      "title": "ExprNatLitEntry",
+      "description": "Export entry registering a natural number literal (Expr.lit (.natVal i)).",
+      "type": "object",
+      "properties": {
+        "ie": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "The assigned index for this Expr."
+        },
+        "natVal": {
+          "type": "string",
+          "pattern": "^[0-9]+$",
+          "description": "String representation of the natural number value."
+        }
+      },
+      "required": [
+        "ie",
+        "natVal"
+      ],
+      "additionalProperties": false
+    },
+    "ExprStrLitEntry": {
+      "title": "ExprStrLitEntry",
+      "description": "Export entry registering a string literal (Expr.lit (.strVal s)).",
+      "type": "object",
+      "properties": {
+        "ie": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "The assigned index for this Expr."
+        },
+        "strVal": {
+          "type": "string",
+          "description": "The string literal value."
+        }
+      },
+      "required": [
+        "ie",
+        "strVal"
+      ],
+      "additionalProperties": false
+    },
+    "ExprMDataEntry": {
+      "title": "ExprMDataEntry",
+      "description": "Export entry registering an annotated expression (Expr.mdata).",
+      "type": "object",
+      "properties": {
+        "ie": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "The assigned index for this Expr."
+        },
+        "mdata": {
+          "$ref": "#/definitions/ExprMData"
+        }
+      },
+      "required": [
+        "ie",
+        "mdata"
+      ],
+      "additionalProperties": false
+    },
+    "ExprEntry": {
+      "title": "ExprEntry",
+      "description": "An export line defining an Expr.",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/ExprBVarEntry"
+        },
+        {
+          "$ref": "#/definitions/ExprSortEntry"
+        },
+        {
+          "$ref": "#/definitions/ExprConstEntry"
+        },
+        {
+          "$ref": "#/definitions/ExprAppEntry"
+        },
+        {
+          "$ref": "#/definitions/ExprLamEntry"
+        },
+        {
+          "$ref": "#/definitions/ExprForallEEntry"
+        },
+        {
+          "$ref": "#/definitions/ExprLetEEntry"
+        },
+        {
+          "$ref": "#/definitions/ExprProjEntry"
+        },
+        {
+          "$ref": "#/definitions/ExprNatLitEntry"
+        },
+        {
+          "$ref": "#/definitions/ExprStrLitEntry"
+        },
+        {
+          "$ref": "#/definitions/ExprMDataEntry"
+        }
+      ]
+    },
+    "AxiomVal": {
+      "title": "AxiomVal",
+      "description": "Information about an exported axiom declaration.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the axiom."
+        },
+        "levelParams": {
+          "type": "array",
+          "description": "List of universe level parameter name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        },
+        "type": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the axiom's type."
+        },
+        "isUnsafe": {
+          "type": "boolean",
+          "description": "Whether this axiom is marked unsafe."
+        }
+      },
+      "required": [
+        "name",
+        "levelParams",
+        "type",
+        "isUnsafe"
+      ],
+      "additionalProperties": false
+    },
+    "AxiomEntry": {
+      "title": "AxiomEntry",
+      "description": "Export entry for an axiom declaration.",
+      "type": "object",
+      "properties": {
+        "axiom": {
+          "$ref": "#/definitions/AxiomVal"
+        }
+      },
+      "required": [
+        "axiom"
+      ],
+      "additionalProperties": false
+    },
+    "DefnVal": {
+      "title": "DefnVal",
+      "description": "Information about an exported definition declaration.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the definition."
+        },
+        "levelParams": {
+          "type": "array",
+          "description": "List of universe level parameter name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        },
+        "type": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the definition's type."
+        },
+        "value": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the definition's value."
+        },
+        "hints": {
+          "$ref": "#/definitions/ReducibilityHints"
+        },
+        "safety": {
+          "$ref": "#/definitions/DefinitionSafety"
+        },
+        "all": {
+          "type": "array",
+          "description": "List of all mutual definition name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "levelParams",
+        "type",
+        "value",
+        "hints",
+        "safety",
+        "all"
+      ],
+      "additionalProperties": false
+    },
+    "DefnEntry": {
+      "title": "DefnEntry",
+      "description": "Export entry for a definition declaration.",
+      "type": "object",
+      "properties": {
+        "def": {
+          "$ref": "#/definitions/DefnVal"
+        }
+      },
+      "required": [
+        "def"
+      ],
+      "additionalProperties": false
+    },
+    "OpaqueVal": {
+      "title": "OpaqueVal",
+      "description": "Information about an exported opaque constant declaration.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the opaque constant."
+        },
+        "levelParams": {
+          "type": "array",
+          "description": "List of universe level parameter name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        },
+        "type": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the opaque constant's type."
+        },
+        "value": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the opaque constant's value."
+        },
+        "all": {
+          "type": "array",
+          "description": "List of all mutual constant name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        },
+        "isUnsafe": {
+          "type": "boolean",
+          "description": "Whether this opaque constant is marked unsafe."
+        }
+      },
+      "required": [
+        "name",
+        "levelParams",
+        "type",
+        "value",
+        "all",
+        "isUnsafe"
+      ],
+      "additionalProperties": false
+    },
+    "OpaqueEntry": {
+      "title": "OpaqueEntry",
+      "description": "Export entry for an opaque constant declaration.",
+      "type": "object",
+      "properties": {
+        "opaque": {
+          "$ref": "#/definitions/OpaqueVal"
+        }
+      },
+      "required": [
+        "opaque"
+      ],
+      "additionalProperties": false
+    },
+    "ThmVal": {
+      "title": "ThmVal",
+      "description": "Information about an exported theorem declaration.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the theorem."
+        },
+        "levelParams": {
+          "type": "array",
+          "description": "List of universe level parameter name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        },
+        "type": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the theorem's type."
+        },
+        "value": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the proof/value."
+        },
+        "all": {
+          "type": "array",
+          "description": "List of all mutual theorem name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "levelParams",
+        "type",
+        "value",
+        "all"
+      ],
+      "additionalProperties": false
+    },
+    "ThmEntry": {
+      "title": "ThmEntry",
+      "description": "Export entry for a theorem declaration.",
+      "type": "object",
+      "properties": {
+        "thm": {
+          "$ref": "#/definitions/ThmVal"
+        }
+      },
+      "required": [
+        "thm"
+      ],
+      "additionalProperties": false
+    },
+    "QuotVal": {
+      "title": "QuotVal",
+      "description": "Information about an exported quotient primitive declaration.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the quotient primitive."
+        },
+        "levelParams": {
+          "type": "array",
+          "description": "List of universe level parameter name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        },
+        "type": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the quotient constant's type."
+        },
+        "kind": {
+          "$ref": "#/definitions/QuotKind"
+        }
+      },
+      "required": [
+        "name",
+        "levelParams",
+        "type",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "QuotEntry": {
+      "title": "QuotEntry",
+      "description": "Export entry for a quotient constant declaration.",
+      "type": "object",
+      "properties": {
+        "quot": {
+          "$ref": "#/definitions/QuotVal"
+        }
+      },
+      "required": [
+        "quot"
+      ],
+      "additionalProperties": false
+    },
+    "InductiveVal": {
+      "title": "InductiveVal",
+      "description": "Information about an inductive type definition within an inductive block.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the inductive type."
+        },
+        "levelParams": {
+          "type": "array",
+          "description": "List of universe level parameter name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        },
+        "type": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the inductive type's arity/type."
+        },
+        "numParams": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of parameters."
+        },
+        "numIndices": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of indices."
+        },
+        "all": {
+          "type": "array",
+          "description": "List of all mutual inductive type name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        },
+        "ctors": {
+          "type": "array",
+          "description": "List of constructor name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        },
+        "numNested": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of nested inductive types."
+        },
+        "isRec": {
+          "type": "boolean",
+          "description": "Whether the inductive type is recursive."
+        },
+        "isReflexive": {
+          "type": "boolean",
+          "description": "Whether the inductive type is reflexive."
+        },
+        "isUnsafe": {
+          "type": "boolean",
+          "description": "Whether the inductive type is marked unsafe."
+        }
+      },
+      "required": [
+        "name",
+        "levelParams",
+        "type",
+        "numParams",
+        "numIndices",
+        "all",
+        "ctors",
+        "numNested",
+        "isRec",
+        "isReflexive",
+        "isUnsafe"
+      ],
+      "additionalProperties": false
+    },
+    "ConstructorVal": {
+      "title": "ConstructorVal",
+      "description": "Information about an inductive constructor definition within an inductive block.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the constructor."
+        },
+        "levelParams": {
+          "type": "array",
+          "description": "List of universe level parameter name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        },
+        "type": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the constructor's type."
+        },
+        "induct": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the inductive type this constructor belongs to."
+        },
+        "cidx": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Constructor index within the inductive type."
+        },
+        "numParams": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of parameters."
+        },
+        "numFields": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of fields (arguments excluding parameters)."
+        },
+        "isUnsafe": {
+          "type": "boolean",
+          "description": "Whether this constructor is marked unsafe."
+        }
+      },
+      "required": [
+        "name",
+        "levelParams",
+        "type",
+        "induct",
+        "cidx",
+        "numParams",
+        "numFields",
+        "isUnsafe"
+      ],
+      "additionalProperties": false
+    },
+    "RecursorRule": {
+      "title": "RecursorRule",
+      "description": "Reduction rule for a recursor corresponding to a specific constructor.",
+      "type": "object",
+      "properties": {
+        "ctor": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the constructor."
+        },
+        "nfields": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of fields for this constructor."
+        },
+        "rhs": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the reduction right-hand side."
+        }
+      },
+      "required": [
+        "ctor",
+        "nfields",
+        "rhs"
+      ],
+      "additionalProperties": false
+    },
+    "RecursorVal": {
+      "title": "RecursorVal",
+      "description": "Information about an inductive recursor definition within an inductive block.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/NameIndex",
+          "description": "Name index of the recursor."
+        },
+        "levelParams": {
+          "type": "array",
+          "description": "List of universe level parameter name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        },
+        "type": {
+          "$ref": "#/definitions/ExprIndex",
+          "description": "Expr index of the recursor's type."
+        },
+        "all": {
+          "type": "array",
+          "description": "List of all mutual inductive type name indices.",
+          "items": {
+            "$ref": "#/definitions/NameIndex"
+          }
+        },
+        "numParams": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of parameters."
+        },
+        "numIndices": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of indices."
+        },
+        "numMotives": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of motive parameters."
+        },
+        "numMinors": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of minor premise parameters."
+        },
+        "rules": {
+          "type": "array",
+          "description": "Recursor reduction rules for each constructor.",
+          "items": {
+            "$ref": "#/definitions/RecursorRule"
+          }
+        },
+        "k": {
+          "type": "boolean",
+          "description": "Whether this recursor supports K-like reduction."
+        },
+        "isUnsafe": {
+          "type": "boolean",
+          "description": "Whether this recursor is marked unsafe."
+        }
+      },
+      "required": [
+        "name",
+        "levelParams",
+        "type",
+        "all",
+        "numParams",
+        "numIndices",
+        "numMotives",
+        "numMinors",
+        "rules",
+        "k",
+        "isUnsafe"
+      ],
+      "additionalProperties": false
+    },
+    "InductiveBlock": {
+      "title": "InductiveBlock",
+      "description": "A mutually defined inductive block containing types, constructors, and recursors.",
+      "type": "object",
+      "properties": {
+        "types": {
+          "type": "array",
+          "description": "List of inductive type definitions.",
+          "items": {
+            "$ref": "#/definitions/InductiveVal"
+          }
+        },
+        "ctors": {
+          "type": "array",
+          "description": "List of constructor definitions.",
+          "items": {
+            "$ref": "#/definitions/ConstructorVal"
+          }
+        },
+        "recs": {
+          "type": "array",
+          "description": "List of recursor definitions.",
+          "items": {
+            "$ref": "#/definitions/RecursorVal"
+          }
+        }
+      },
+      "required": [
+        "types",
+        "ctors",
+        "recs"
+      ],
+      "additionalProperties": false
+    },
+    "InductiveEntry": {
+      "title": "InductiveEntry",
+      "description": "Export entry for an inductive block declaration.",
+      "type": "object",
+      "properties": {
+        "inductive": {
+          "$ref": "#/definitions/InductiveBlock"
+        }
+      },
+      "required": [
+        "inductive"
+      ],
+      "additionalProperties": false
+    },
+    "ConstantEntry": {
+      "title": "ConstantEntry",
+      "description": "An export line defining a constant declaration in the environment.",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/AxiomEntry"
+        },
+        {
+          "$ref": "#/definitions/DefnEntry"
+        },
+        {
+          "$ref": "#/definitions/OpaqueEntry"
+        },
+        {
+          "$ref": "#/definitions/ThmEntry"
+        },
+        {
+          "$ref": "#/definitions/QuotEntry"
+        },
+        {
+          "$ref": "#/definitions/InductiveEntry"
+        }
+      ]
+    }
+  }
+}
