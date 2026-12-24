@@ -5,6 +5,16 @@ Type definitions for the Lean 4 NDJSON export format.
 - `export-schema.json`: JSON Schema (draft-07)
 - `export-schema.fs`: F# types
 
+## Export example
+
+```
+cd examples
+lean -o AndSwap.olean AndSwap.lean
+$env:LEAN_PATH = '.'
+& "$(lean --print-prefix)\bin\leanexport.exe" AndSwap -- and_swap_demo > AndSwap.ndjson
+Remove-Item AndSwap.olean
+```
+
 ## License
 
 [MIT](LICENSE)
