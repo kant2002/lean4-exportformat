@@ -9,12 +9,15 @@
 // are bound by a later line. Such variables are shown as #0, #1, ... where #0 refers to the
 // innermost binder enclosing the fragment. All arguments are shown, including implicit ones.
 
+#load "export-schema.fs"
+
 open System
 open System.Collections.Generic
 open System.IO
 open System.Net
 open System.Text
 open System.Text.Json
+open LeanExport
 
 /// A value together with the index it was referenced by.
 type Ref<'T> = { Index: int; Value: 'T }
@@ -39,7 +42,7 @@ type ExprKind =
     | StrLit of string
     | MData of Ref<Expr>
 
-and Binder = { Name: Ref<string>; Type: Ref<Expr>; Info: string }
+and Binder = { Name: Ref<string>; Type: Ref<Expr>; Info: BinderInfo }
 
 /// Loose holds the de Bruijn indices that are not bound within the expression.
 and Expr = { Kind: ExprKind; Loose: Set<int> }
@@ -64,11 +67,11 @@ let mkExpr kind =
 type Text =
     | Str of string
     | Cat of Text list
-    /// Text that comes from the described part of the JSON.
-    | From of origin: string * Text
+    /// Text that comes from the described part of the JSON. Only HTML output needs the origin.
+    | From of origin: Lazy<string> * Text
 
-let source path (json: string) text = From(sprintf "%s: %s" path json, text)
-let reference path kind ref text = From(sprintf "%s: %d → %s %d" path ref.Index kind ref.Index, text)
+let source path (json: string) text = From(lazy (sprintf "%s: %s" path json), text)
+let reference path kind ref text = From(lazy (sprintf "%s: %d → %s %d" path ref.Index kind ref.Index), text)
 let nameText path (name: Ref<string>) = reference path "name" name (Str name.Value)
 
 let join separator texts =
@@ -95,7 +98,7 @@ let html text =
         | Str s -> builder.Append(WebUtility.HtmlEncode s) |> ignore
         | Cat parts -> List.iter go parts
         | From (origin, inner) ->
-            builder.Append("<span data-from=\"").Append(WebUtility.HtmlEncode origin).Append("\">") |> ignore
+            builder.Append("<span data-from=\"").Append(WebUtility.HtmlEncode origin.Value).Append("\">") |> ignore
             go inner
             builder.Append "</span>" |> ignore
 
@@ -142,14 +145,14 @@ let quote (s: string) =
     JsonSerializer.Serialize(s, JsonSerializerOptions(Encoder = Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping))
 
 let binderText path (binder: Binder) name ty =
-    let left, right =
+    let info, left, right =
         match binder.Info with
-        | "implicit" -> "{", "}"
-        | "strictImplicit" -> "⦃", "⦄"
-        | "instImplicit" -> "[", "]"
-        | _ -> "(", ")"
+        | BinderInfo.Default -> "default", "(", ")"
+        | BinderInfo.Implicit -> "implicit", "{", "}"
+        | BinderInfo.StrictImplicit -> "strictImplicit", "⦃", "⦄"
+        | BinderInfo.InstImplicit -> "instImplicit", "[", "]"
 
-    let bracket text = source (path + ".binderInfo") (quote binder.Info) (Str text)
+    let bracket text = source (path + ".binderInfo") (quote info) (Str text)
 
     Cat [ bracket left
           reference (path + ".name") "name" binder.Name (Str name)
@@ -246,25 +249,11 @@ let exprText expr =
             | MData e -> child "mdata.expr" ctx prec e
 
     and isArrow b body =
-        b.Info = "default" && not (body.Value.Loose.Contains 0)
+        b.Info = BinderInfo.Default && not (body.Value.Loose.Contains 0)
 
     go [] 0 expr
 
 // ---- Reading ----
-
-let (|Has|_|) (key: string) (json: JsonElement) =
-    if json.ValueKind <> JsonValueKind.Object then
-        None
-    else
-        match json.TryGetProperty key with
-        | true, value -> Some value
-        | _ -> None
-
-let field (key: string) (json: JsonElement) = json.GetProperty key
-let int key json = (field key json).GetInt32()
-let str key json = (field key json).GetString()
-let flag key json = (field key json).GetBoolean()
-let items (json: JsonElement) = json.EnumerateArray() |> List.ofSeq
 
 let names = Dictionary<int, string>()
 let levels = Dictionary<int, Level>()
@@ -272,176 +261,207 @@ let exprs = Dictionary<int, Expr>()
 names[0] <- "[anonymous]"
 levels[0] <- Zero
 
-let lookup kind (table: Dictionary<int, 'T>) (json: JsonElement) =
-    let index = json.GetInt32()
+let lookup kind (table: Dictionary<int, 'T>) (index: bigint) =
+    let index = int index
 
     match table.TryGetValue index with
     | true, value -> { Index = index; Value = value }
     | _ -> failwithf "%s %d is used before it is defined" kind index
 
-let nameRef json = lookup "name" names json
-let levelRef json = lookup "level" levels json
-let exprRef json = lookup "expr" exprs json
-let nameAt key json = nameRef (field key json)
-let exprAt key json = exprRef (field key json)
+let nameRef index = lookup "name" names index
+let levelRef index = lookup "level" levels index
+let exprRef index = lookup "expr" exprs index
 
-/// Text that comes from a field which is not an index.
-let fieldText path key json text =
-    source (path + "." + key) ((field key json).GetRawText()) (Str text)
+let stringText path (value: string) = source path (quote value) (Str value)
+let numberText path (value: bigint) = source path (string value) (Str(string value))
 
-let stringText path key json = fieldText path key json (str key json)
-let countText path key json = fieldText path key json (string (int key json))
+/// Text that is only shown when a flag is set.
+let flagText path text = source path "true" (Str text)
 
-let nameAtText path key json = nameText (path + "." + key) (nameAt key json)
+let nameIndexText path index = nameText path (nameRef index)
 
-let exprAtText path key json =
-    let expr = exprAt key json
-    reference (path + "." + key) "expr" expr (exprText expr.Value)
-
-let readName json =
-    let append path (json: JsonElement) part =
-        if int "pre" json = 0 then part else Cat [ nameAtText path "pre" json; Str "."; part ]
-
-    match json with
-    | Has "str" s ->
-        let part = str "str" s
-        let needsQuotes = part |> Seq.exists (fun c -> c = '.' || Char.IsWhiteSpace c)
-        append "str" s (fieldText "str" "str" s (if needsQuotes then "«" + part + "»" else part))
-    | Has "num" n -> append "num" n (fieldText "num" "i" n ((field "i" n).GetRawText()))
-    | _ -> failwith "unknown kind of name"
+let exprIndexText path index =
+    let expr = exprRef index
+    reference path "expr" expr (exprText expr.Value)
 
 /// Describes the kind of an item, which comes from the key holding its contents.
-let described key (json: JsonElement) text = source key (json.GetRawText()) (Str text)
+/// Items do not keep their JSON, so it is taken from the line when the origin is needed.
+let described (line: string) (key: string) text =
+    let origin =
+        lazy
+            (use document = JsonDocument.Parse line
+             sprintf "%s: %s" key (document.RootElement.GetProperty(key).GetRawText()))
 
-let readLevel json =
-    let pair json =
-        match items json with
-        | [ a; b ] -> levelRef a, levelRef b
-        | _ -> failwith "expected exactly two levels"
+    From(origin, Str text)
 
-    match json with
-    | Has "succ" l -> described "succ" l "successor", Succ(levelRef l)
-    | Has "max" ls -> described "max" ls "maximum", Max(pair ls)
-    | Has "imax" ls -> described "imax" ls "impredicative maximum", IMax(pair ls)
-    | Has "param" n -> described "param" n "parameter", Param(nameRef n)
-    | _ -> failwith "unknown kind of level"
+let readName entry =
+    let append path pre part =
+        if pre = 0I then part else Cat [ nameIndexText (path + ".pre") pre; Str "."; part ]
 
-let readExpr json =
-    let binder b =
-        { Name = nameAt "name" b; Type = exprAt "type" b; Info = str "binderInfo" b }
+    match entry with
+    | NameEntry.String entry ->
+        let part = entry.Str.Str
+        let needsQuotes = part |> Seq.exists (fun c -> c = '.' || Char.IsWhiteSpace c)
+        let shown = if needsQuotes then "«" + part + "»" else part
+        entry.In, append "str" entry.Str.Pre (source "str.str" (quote part) (Str shown))
+    | NameEntry.Numeric entry -> entry.In, append "num" entry.Num.Pre (numberText "num.i" entry.Num.I)
 
-    let description, kind =
-        match json with
-        | Has "bvar" i -> described "bvar" i "bound variable", BVar(i.GetInt32())
-        | Has "sort" l -> described "sort" l "sort", Sort(levelRef l)
-        | Has "const" c ->
-            described "const" c "constant", Const(nameAt "name" c, field "us" c |> items |> List.map levelRef)
-        | Has "app" a -> described "app" a "application", App(exprAt "fn" a, exprAt "arg" a)
-        | Has "lam" l -> described "lam" l "function", Lam(binder l, exprAt "body" l)
-        | Has "forallE" p -> described "forallE" p "function type", Pi(binder p, exprAt "body" p)
-        | Has "letE" l ->
-            described "letE" l "let", Let(nameAt "name" l, exprAt "type" l, exprAt "value" l, exprAt "body" l)
-        | Has "proj" p ->
-            Cat [ described "proj" p "field of "; nameAtText "proj" "typeName" p ],
-            Proj(nameAt "typeName" p, int "idx" p, exprAt "struct" p)
-        | Has "natVal" n -> described "natVal" n "number", NatLit(n.GetString())
-        | Has "strVal" s -> described "strVal" s "string", StrLit(s.GetString())
-        | Has "mdata" m ->
+let readLevel line entry =
+    let described = described line
+    let pair (a, b) = levelRef a, levelRef b
+
+    match entry with
+    | LevelEntry.Succ l -> l.Il, described "succ" "successor", Succ(levelRef l.Succ)
+    | LevelEntry.Max l -> l.Il, described "max" "maximum", Max(pair l.Max)
+    | LevelEntry.Imax l -> l.Il, described "imax" "impredicative maximum", IMax(pair l.Imax)
+    | LevelEntry.Param l -> l.Il, described "param" "parameter", Param(nameRef l.Param)
+
+let readExpr line entry =
+    let described = described line
+    let binder name ty info = { Name = nameRef name; Type = exprRef ty; Info = info }
+
+    let index, description, kind =
+        match entry with
+        | ExprEntry.BVar e -> e.Ie, described "bvar" "bound variable", BVar(int e.Bvar)
+        | ExprEntry.Sort e -> e.Ie, described "sort" "sort", Sort(levelRef e.Sort)
+        | ExprEntry.Const e ->
+            e.Ie, described "const" "constant", Const(nameRef e.Const.Name, List.map levelRef e.Const.Us)
+        | ExprEntry.App e -> e.Ie, described "app" "application", App(exprRef e.App.Fn, exprRef e.App.Arg)
+        | ExprEntry.Lam e ->
+            let l = e.Lam
+            e.Ie, described "lam" "function", Lam(binder l.Name l.Type l.BinderInfo, exprRef l.Body)
+        | ExprEntry.ForallE e ->
+            let p = e.ForallE
+            e.Ie, described "forallE" "function type", Pi(binder p.Name p.Type p.BinderInfo, exprRef p.Body)
+        | ExprEntry.LetE e ->
+            let l = e.LetE
+            e.Ie, described "letE" "let", Let(nameRef l.Name, exprRef l.Type, exprRef l.Value, exprRef l.Body)
+        | ExprEntry.Proj e ->
+            let p = e.Proj
+
+            e.Ie,
+            Cat [ described "proj" "field of "; nameIndexText "proj.typeName" p.TypeName ],
+            Proj(nameRef p.TypeName, int p.Idx, exprRef p.Struct)
+        | ExprEntry.NatLit e -> e.Ie, described "natVal" "number", NatLit e.NatVal
+        | ExprEntry.StrLit e -> e.Ie, described "strVal" "string", StrLit e.StrVal
+        | ExprEntry.MData e ->
             let data =
-                [ for p in (field "data" m).EnumerateObject() ->
-                      source ("mdata.data." + p.Name) (p.Value.GetRawText()) (Str(p.Name + "=" + p.Value.ToString())) ]
+                [ for KeyValue(key, value) in e.Mdata.Data ->
+                      source ("mdata.data." + key) (quote value) (Str(key + "=" + value)) ]
 
-            Cat [ described "mdata" m "annotated"; Str " {"; join ", " data; Str "}" ], MData(exprAt "expr" m)
-        | _ -> failwith "unknown kind of expression"
+            e.Ie,
+            Cat [ described "mdata" "annotated"; Str " {"; join ", " data; Str "}" ],
+            MData(exprRef e.Mdata.Expr)
 
-    description, mkExpr kind
+    index, description, mkExpr kind
 
-let signature path json =
+let signature path name levelParams ty =
     let levelParams =
-        field "levelParams" json
-        |> items
-        |> List.mapi (fun i name -> nameText (sprintf "%s.levelParams[%d]" path i) (nameRef name))
+        levelParams |> List.mapi (fun i name -> nameIndexText (sprintf "%s.levelParams[%d]" path i) name)
 
-    Cat [ nameAtText path "name" json; universes levelParams; Str " : "; exprAtText path "type" json ]
+    Cat [ nameIndexText (path + ".name") name; universes levelParams; Str " : "; exprIndexText (path + ".type") ty ]
 
-let valueLine path json = Cat [ Str "  := "; exprAtText path "value" json ]
+let valueLine path value = Cat [ Str "  := "; exprIndexText (path + ".value") value ]
 
-let unsafePrefix path json =
-    if flag "isUnsafe" json then fieldText path "isUnsafe" json "unsafe " else Str ""
+let unsafePrefix path isUnsafe =
+    if isUnsafe then flagText (path + ".isUnsafe") "unsafe " else Str ""
 
-let describeInductive json =
-    let indexed key json = field key json |> items |> List.indexed
-
-    [ for i, t in indexed "types" json do
+let describeInductive (block: InductiveBlock) =
+    [ for i, t in List.indexed block.Types do
           let path = sprintf "inductive.types[%d]" i
 
           let traits =
-              [ Cat [ countText path "numParams" t; Str " parameters" ]
-                Cat [ countText path "numIndices" t; Str " indices" ]
-                if int "numNested" t > 0 then Cat [ countText path "numNested" t; Str " nested" ]
-                if flag "isRec" t then fieldText path "isRec" t "recursive"
-                if flag "isReflexive" t then fieldText path "isReflexive" t "reflexive" ]
+              [ Cat [ numberText (path + ".numParams") t.NumParams; Str " parameters" ]
+                Cat [ numberText (path + ".numIndices") t.NumIndices; Str " indices" ]
+                if t.NumNested > 0I then Cat [ numberText (path + ".numNested") t.NumNested; Str " nested" ]
+                if t.IsRec then flagText (path + ".isRec") "recursive"
+                if t.IsReflexive then flagText (path + ".isReflexive") "reflexive" ]
 
-          Cat [ unsafePrefix path t; signature path t ]
+          Cat [ unsafePrefix path t.IsUnsafe; signature path t.Name t.LevelParams t.Type ]
           Cat [ Str "  ("; join ", " traits; Str ")" ]
 
-      for i, c in indexed "ctors" json do
+      for i, c in List.indexed block.Ctors do
           let path = sprintf "inductive.ctors[%d]" i
-          Cat [ Str "constructor "; signature path c; Str "  ("; countText path "numFields" c; Str " fields)" ]
 
-      for i, r in indexed "recs" json do
+          Cat [ Str "constructor "; signature path c.Name c.LevelParams c.Type
+                Str "  ("; numberText (path + ".numFields") c.NumFields; Str " fields)" ]
+
+      for i, r in List.indexed block.Recs do
           let path = sprintf "inductive.recs[%d]" i
-          Cat [ Str "recursor "; signature path r ]
-          if flag "k" r then Cat [ Str "  ("; fieldText path "k" r "supports K-like reduction"; Str ")" ]
+          Cat [ Str "recursor "; signature path r.Name r.LevelParams r.Type ]
+          if r.K then Cat [ Str "  ("; flagText (path + ".k") "supports K-like reduction"; Str ")" ]
 
-          for j, rule in indexed "rules" r do
+          for j, rule in List.indexed r.Rules do
               let path = sprintf "%s.rules[%d]" path j
-              Cat [ Str "  on "; nameAtText path "ctor" rule; Str ": "; exprAtText path "rhs" rule ] ]
 
-/// Returns a label for the line and one or more lines of text.
-let interpret (json: JsonElement) =
-    let label kind key (index: JsonElement) =
-        Cat [ Str(kind + " "); source key (index.GetRawText()) (Str(index.GetRawText())) ]
+              Cat [ Str "  on "; nameIndexText (path + ".ctor") rule.Ctor
+                    Str ": "; exprIndexText (path + ".rhs") rule.Rhs ] ]
 
-    match json with
-    | Has "meta" m ->
-        let part key name = stringText ("meta." + key) name (field key m)
+let describeConstant entry =
+    match entry with
+    | ConstantEntry.Axiom { Axiom = a } ->
+        Str "axiom", [ Cat [ unsafePrefix "axiom" a.IsUnsafe; signature "axiom" a.Name a.LevelParams a.Type ] ]
+    | ConstantEntry.Theorem { Thm = t } ->
+        Str "theorem", [ signature "thm" t.Name t.LevelParams t.Type; valueLine "thm" t.Value ]
+    | ConstantEntry.Opaque { Opaque = o } ->
+        Str "opaque",
+        [ Cat [ unsafePrefix "opaque" o.IsUnsafe; signature "opaque" o.Name o.LevelParams o.Type ]
+          valueLine "opaque" o.Value ]
+    | ConstantEntry.Quotient { Quot = q } ->
+        let kind =
+            match q.Kind with
+            | QuotKind.Type -> "type"
+            | QuotKind.Ctor -> "ctor"
+            | QuotKind.Lift -> "lift"
+            | QuotKind.Ind -> "ind"
 
-        Str "metadata",
-        [ Cat [ Str "exported by "; part "exporter" "name"; Str " "; part "exporter" "version"
-                Str " from Lean "; part "lean" "version"
-                Str " (commit "; part "lean" "githash"
-                Str "), format "; part "format" "version" ] ]
-    | Has "in" i ->
-        let name = readName json
-        names[i.GetInt32()] <- plain name
-        label "name" "in" i, [ name ]
-    | Has "il" i ->
-        let description, level = readLevel json
-        levels[i.GetInt32()] <- level
-        label "level" "il" i, [ Cat [ description; Str ": "; levelText level ] ]
-    | Has "ie" i ->
-        let description, expr = readExpr json
-        exprs[i.GetInt32()] <- expr
-        label "expr" "ie" i, [ Cat [ description; Str ": "; exprText expr ] ]
-    | Has "axiom" a -> Str "axiom", [ Cat [ unsafePrefix "axiom" a; signature "axiom" a ] ]
-    | Has "thm" t -> Str "theorem", [ signature "thm" t; valueLine "thm" t ]
-    | Has "opaque" o ->
-        Str "opaque", [ Cat [ unsafePrefix "opaque" o; signature "opaque" o ]; valueLine "opaque" o ]
-    | Has "quot" q -> Str "quotient", [ Cat [ Str "("; stringText "quot" "kind" q; Str ") "; signature "quot" q ] ]
-    | Has "def" d ->
+        Str "quotient",
+        [ Cat [ Str "("; stringText "quot.kind" kind; Str ") "; signature "quot" q.Name q.LevelParams q.Type ] ]
+    | ConstantEntry.Definition { Def = d } ->
+        let safety =
+            match d.Safety with
+            | DefinitionSafety.Unsafe -> "unsafe"
+            | DefinitionSafety.Safe -> "safe"
+            | DefinitionSafety.Partial -> "partial"
+
         let hints =
-            match field "hints" d with
-            | Has "regular" height -> sprintf "regular, height %s" (height.GetRawText())
-            | h -> h.GetString()
+            match d.Hints with
+            | ReducibilityHints.Opaque -> stringText "def.hints" "opaque"
+            | ReducibilityHints.Abbrev -> stringText "def.hints" "abbrev"
+            | ReducibilityHints.Regular height ->
+                source "def.hints" (sprintf "{\"regular\":%O}" height) (Str(sprintf "regular, height %O" height))
 
         Str "definition",
-        [ signature "def" d
-          valueLine "def" d
-          Cat [ Str "  ("; stringText "def" "safety" d
-                Str ", reducibility: "; fieldText "def" "hints" d hints; Str ")" ] ]
-    | Has "inductive" i -> Str "inductive", describeInductive i
-    | _ -> failwith "unknown kind of line"
+        [ signature "def" d.Name d.LevelParams d.Type
+          valueLine "def" d.Value
+          Cat [ Str "  ("; stringText "def.safety" safety; Str ", reducibility: "; hints; Str ")" ] ]
+    | ConstantEntry.Inductive { Inductive = block } -> Str "inductive", describeInductive block
+
+/// Returns a label for the item on the given line and one or more lines of text.
+let interpret line item =
+    let label kind key index = Cat [ Str(kind + " "); numberText key index ]
+
+    match item with
+    | ExportItem.Metadata { Meta = m } ->
+        Str "metadata",
+        [ Cat [ Str "exported by "; stringText "meta.exporter.name" m.Exporter.Name
+                Str " "; stringText "meta.exporter.version" m.Exporter.Version
+                Str " from Lean "; stringText "meta.lean.version" m.Lean.Version
+                Str " (commit "; stringText "meta.lean.githash" m.Lean.Githash
+                Str "), format "; stringText "meta.format.version" m.Format.Version ] ]
+    | ExportItem.Name entry ->
+        let index, name = readName entry
+        names[int index] <- plain name
+        label "name" "in" index, [ name ]
+    | ExportItem.Level entry ->
+        let index, description, level = readLevel line entry
+        levels[int index] <- level
+        label "level" "il" index, [ Cat [ description; Str ": "; levelText level ] ]
+    | ExportItem.Expr entry ->
+        let index, description, expr = readExpr line entry
+        exprs[int index] <- expr
+        label "expr" "ie" index, [ Cat [ description; Str ": "; exprText expr ] ]
+    | ExportItem.Constant entry -> describeConstant entry
 
 // ---- Main ----
 
@@ -461,16 +481,26 @@ let run path emit =
     let mutable lineNumber = 0
 
     try
-        for line in File.ReadLines path do
-            lineNumber <- lineNumber + 1
+        use stream = File.OpenRead path
 
-            if not (String.IsNullOrWhiteSpace line) then
-                use document = JsonDocument.Parse line
-                let label, text = interpret document.RootElement
-                emit line (layout lineNumber label text)
+        // Blank lines hold no item, so skipping them pairs each item with its own line.
+        let lines =
+            File.ReadLines path
+            |> Seq.indexed
+            |> Seq.filter (fun (_, line) -> not (String.IsNullOrWhiteSpace line))
+
+        for (i, line), item in Seq.zip lines (ExportFile.readSeq stream) do
+            lineNumber <- i + 1
+            let label, text = interpret line item
+            emit line (layout lineNumber label text)
 
         0
-    with e ->
+    with
+    | :? InvalidDataException as e ->
+        // The message already gives the line number.
+        eprintfn "%s: %s" path e.Message
+        1
+    | e ->
         eprintfn "%s, line %d: %s" path lineNumber e.Message
         1
 

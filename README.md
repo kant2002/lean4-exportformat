@@ -3,7 +3,7 @@
 Type definitions for the Lean 4 NDJSON export format.
 
 - `export-schema.json`: JSON Schema (draft-07)
-- `export-schema.fs`: F# types
+- `export-schema.fs`: F# types, with `ExportFile.read` to load an export from a stream and `ExportFile.readSeq` to read it lazily
 
 ## Export example
 

@@ -365,3 +365,266 @@ type ExportItem =
 
 /// The complete sequence of export items when loaded as a JSON array.
 type ExportFile = ExportItem list
+
+module ExportFile =
+    open System
+    open System.Globalization
+    open System.IO
+    open System.Text
+    open System.Text.Json
+
+    let private (|Has|_|) (key: string) (json: JsonElement) =
+        match json.TryGetProperty key with
+        | true, value -> Some value
+        | _ -> None
+
+    let private field (key: string) (json: JsonElement) =
+        match json with
+        | Has key value -> value
+        | _ -> failwithf "missing field '%s'" key
+
+    let private toNat (json: JsonElement) =
+        bigint.Parse(json.GetRawText(), NumberStyles.None, CultureInfo.InvariantCulture)
+
+    let private toList read (json: JsonElement) =
+        [ for item in json.EnumerateArray() -> read item ]
+
+    let private toPair json =
+        match toList toNat json with
+        | [ a; b ] -> a, b
+        | items -> failwithf "expected 2 levels but found %d" items.Length
+
+    let private nat key json = field key json |> toNat
+    let private nats key json = field key json |> toList toNat
+    let private str key json = (field key json).GetString()
+    let private flag key json = (field key json).GetBoolean()
+
+    let private readBinderInfo json =
+        match str "binderInfo" json with
+        | "default" -> BinderInfo.Default
+        | "implicit" -> BinderInfo.Implicit
+        | "strictImplicit" -> BinderInfo.StrictImplicit
+        | "instImplicit" -> BinderInfo.InstImplicit
+        | other -> failwithf "unknown binder info '%s'" other
+
+    let private readHints json =
+        let hints = field "hints" json
+
+        if hints.ValueKind = JsonValueKind.Object then
+            ReducibilityHints.Regular(nat "regular" hints)
+        else
+            match hints.GetString() with
+            | "opaque" -> ReducibilityHints.Opaque
+            | "abbrev" -> ReducibilityHints.Abbrev
+            | other -> failwithf "unknown reducibility hints '%s'" other
+
+    let private readSafety json =
+        match str "safety" json with
+        | "unsafe" -> DefinitionSafety.Unsafe
+        | "safe" -> DefinitionSafety.Safe
+        | "partial" -> DefinitionSafety.Partial
+        | other -> failwithf "unknown definition safety '%s'" other
+
+    let private readQuotKind json =
+        match str "kind" json with
+        | "type" -> QuotKind.Type
+        | "ctor" -> QuotKind.Ctor
+        | "lift" -> QuotKind.Lift
+        | "ind" -> QuotKind.Ind
+        | other -> failwithf "unknown quotient kind '%s'" other
+
+    let private readMetadata json : Metadata =
+        let exporter = field "exporter" json
+        let lean = field "lean" json
+
+        { Exporter = { Name = str "name" exporter; Version = str "version" exporter }
+          Lean = { Version = str "version" lean; Githash = str "githash" lean }
+          Format = { Version = field "format" json |> str "version" } }
+
+    let private readName index json =
+        match json with
+        | Has "str" s -> NameEntry.String { In = index; Str = { Pre = nat "pre" s; Str = str "str" s } }
+        | Has "num" n -> NameEntry.Numeric { In = index; Num = { Pre = nat "pre" n; I = nat "i" n } }
+        | _ -> failwith "unknown kind of name"
+
+    let private readLevel index json =
+        match json with
+        | Has "succ" l -> LevelEntry.Succ { Il = index; Succ = toNat l }
+        | Has "max" ls -> LevelEntry.Max { Il = index; Max = toPair ls }
+        | Has "imax" ls -> LevelEntry.Imax { Il = index; Imax = toPair ls }
+        | Has "param" n -> LevelEntry.Param { Il = index; Param = toNat n }
+        | _ -> failwith "unknown kind of level"
+
+    let private readExpr index json =
+        match json with
+        | Has "bvar" i -> ExprEntry.BVar { Ie = index; Bvar = toNat i }
+        | Has "sort" l -> ExprEntry.Sort { Ie = index; Sort = toNat l }
+        | Has "const" c -> ExprEntry.Const { Ie = index; Const = { Name = nat "name" c; Us = nats "us" c } }
+        | Has "app" a -> ExprEntry.App { Ie = index; App = { Fn = nat "fn" a; Arg = nat "arg" a } }
+        | Has "lam" l ->
+            ExprEntry.Lam
+                { Ie = index
+                  Lam =
+                    { Name = nat "name" l
+                      Type = nat "type" l
+                      Body = nat "body" l
+                      BinderInfo = readBinderInfo l } }
+        | Has "forallE" p ->
+            ExprEntry.ForallE
+                { Ie = index
+                  ForallE =
+                    { Name = nat "name" p
+                      Type = nat "type" p
+                      Body = nat "body" p
+                      BinderInfo = readBinderInfo p } }
+        | Has "letE" l ->
+            ExprEntry.LetE
+                { Ie = index
+                  LetE =
+                    { Name = nat "name" l
+                      Type = nat "type" l
+                      Value = nat "value" l
+                      Body = nat "body" l
+                      Nondep = flag "nondep" l } }
+        | Has "proj" p ->
+            ExprEntry.Proj
+                { Ie = index
+                  Proj =
+                    { TypeName = nat "typeName" p
+                      Idx = nat "idx" p
+                      Struct = nat "struct" p } }
+        | Has "natVal" n -> ExprEntry.NatLit { Ie = index; NatVal = n.GetString() }
+        | Has "strVal" s -> ExprEntry.StrLit { Ie = index; StrVal = s.GetString() }
+        | Has "mdata" m ->
+            let data = Map [ for p in (field "data" m).EnumerateObject() -> p.Name, p.Value.GetString() ]
+            ExprEntry.MData { Ie = index; Mdata = { Data = data; Expr = nat "expr" m } }
+        | _ -> failwith "unknown kind of expression"
+
+    let private readInductiveVal json : InductiveVal =
+        { Name = nat "name" json
+          LevelParams = nats "levelParams" json
+          Type = nat "type" json
+          NumParams = nat "numParams" json
+          NumIndices = nat "numIndices" json
+          All = nats "all" json
+          Ctors = nats "ctors" json
+          NumNested = nat "numNested" json
+          IsRec = flag "isRec" json
+          IsReflexive = flag "isReflexive" json
+          IsUnsafe = flag "isUnsafe" json }
+
+    let private readConstructorVal json : ConstructorVal =
+        { Name = nat "name" json
+          LevelParams = nats "levelParams" json
+          Type = nat "type" json
+          Induct = nat "induct" json
+          Cidx = nat "cidx" json
+          NumParams = nat "numParams" json
+          NumFields = nat "numFields" json
+          IsUnsafe = flag "isUnsafe" json }
+
+    let private readRecursorRule json : RecursorRule =
+        { Ctor = nat "ctor" json
+          Nfields = nat "nfields" json
+          Rhs = nat "rhs" json }
+
+    let private readRecursorVal json : RecursorVal =
+        { Name = nat "name" json
+          LevelParams = nats "levelParams" json
+          Type = nat "type" json
+          All = nats "all" json
+          NumParams = nat "numParams" json
+          NumIndices = nat "numIndices" json
+          NumMotives = nat "numMotives" json
+          NumMinors = nat "numMinors" json
+          Rules = field "rules" json |> toList readRecursorRule
+          K = flag "k" json
+          IsUnsafe = flag "isUnsafe" json }
+
+    let private readConstant json =
+        match json with
+        | Has "axiom" a ->
+            ConstantEntry.Axiom
+                { Axiom =
+                    { Name = nat "name" a
+                      LevelParams = nats "levelParams" a
+                      Type = nat "type" a
+                      IsUnsafe = flag "isUnsafe" a } }
+        | Has "def" d ->
+            ConstantEntry.Definition
+                { Def =
+                    { Name = nat "name" d
+                      LevelParams = nats "levelParams" d
+                      Type = nat "type" d
+                      Value = nat "value" d
+                      Hints = readHints d
+                      Safety = readSafety d
+                      All = nats "all" d } }
+        | Has "opaque" o ->
+            ConstantEntry.Opaque
+                { Opaque =
+                    { Name = nat "name" o
+                      LevelParams = nats "levelParams" o
+                      Type = nat "type" o
+                      Value = nat "value" o
+                      All = nats "all" o
+                      IsUnsafe = flag "isUnsafe" o } }
+        | Has "thm" t ->
+            ConstantEntry.Theorem
+                { Thm =
+                    { Name = nat "name" t
+                      LevelParams = nats "levelParams" t
+                      Type = nat "type" t
+                      Value = nat "value" t
+                      All = nats "all" t } }
+        | Has "quot" q ->
+            ConstantEntry.Quotient
+                { Quot =
+                    { Name = nat "name" q
+                      LevelParams = nats "levelParams" q
+                      Type = nat "type" q
+                      Kind = readQuotKind q } }
+        | Has "inductive" i ->
+            ConstantEntry.Inductive
+                { Inductive =
+                    { Types = field "types" i |> toList readInductiveVal
+                      Ctors = field "ctors" i |> toList readConstructorVal
+                      Recs = field "recs" i |> toList readRecursorVal } }
+        | _ -> failwith "unknown kind of item"
+
+    let private readItem json =
+        match json with
+        | Has "meta" m -> ExportItem.Metadata { Meta = readMetadata m }
+        | Has "in" i -> ExportItem.Name(readName (toNat i) json)
+        | Has "il" i -> ExportItem.Level(readLevel (toNat i) json)
+        | Has "ie" i -> ExportItem.Expr(readExpr (toNat i) json)
+        | _ -> ExportItem.Constant(readConstant json)
+
+    let private readLine lineNumber (line: string) =
+        try
+            use document = JsonDocument.Parse line
+            readItem document.RootElement
+        with e ->
+            raise (InvalidDataException(sprintf "Invalid export item on line %d: %s" lineNumber e.Message, e))
+
+    /// Lazily reads an export in NDJSON format, with one item per line. Blank lines are skipped.
+    /// The stream is read as the sequence is enumerated, so it must stay open until then and
+    /// the sequence can only be enumerated once. The stream is left open.
+    /// Enumeration raises InvalidDataException, giving the line number, if a line is not a valid item.
+    let readSeq (stream: Stream) : ExportItem seq =
+        seq {
+            use reader = new StreamReader(stream, Encoding.UTF8, true, 4096, true)
+            let lineNumber = ref 0
+
+            while not reader.EndOfStream do
+                let line = reader.ReadLine()
+                lineNumber.Value <- lineNumber.Value + 1
+
+                if not (String.IsNullOrWhiteSpace line) then
+                    readLine lineNumber.Value line
+        }
+
+    /// Reads a whole export in NDJSON format into memory, with one item per line. Blank lines are skipped.
+    /// The stream is read to its end and left open.
+    /// Raises InvalidDataException, giving the line number, if a line is not a valid item.
+    let read (stream: Stream) : ExportFile = readSeq stream |> List.ofSeq
